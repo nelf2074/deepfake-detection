@@ -3,6 +3,30 @@ import { StyleSheet, Text, View, TouchableOpacity, ActivityIndicator, ScrollView
 import * as DocumentPicker from 'expo-document-picker';
 import axios from 'axios';
 
+// Kategori kekuatan bukti mengikuti skala verbal AFSP (Bab II 2.2.7.4), dibatasi sampai "cukup kuat"
+// karena LR di atas 100 (atau di bawah 0,01) sudah di luar rentang yang didukung data validasi.
+const BATAS_LR = 100;
+
+function formatLR(lr: number) {
+  if (lr >= BATAS_LR) return '> 100';
+  if (lr <= 1 / BATAS_LR) return '< 0,01';
+  return lr.toFixed(lr >= 1 ? 2 : 3).replace('.', ',');
+}
+
+function kategoriLR(lr: number) {
+  const kekuatan = lr >= 1 ? lr : 1 / lr;
+  const tingkat = kekuatan >= 100 ? 'cukup kuat' : kekuatan >= 10 ? 'sedang' : 'lemah';
+  return `Dukungan ${tingkat} untuk video ${lr >= 1 ? 'PALSU' : 'ASLI'}`;
+}
+
+function artiLR(lr: number) {
+  const kekuatan = lr >= 1 ? lr : 1 / lr;
+  const kali = kekuatan >= BATAS_LR ? 'lebih dari 100' : kekuatan.toFixed(1).replace('.', ',');
+  return lr >= 1
+    ? `Bukti ${kali} kali lebih mendukung video PALSU daripada asli.`
+    : `Bukti ${kali} kali lebih mendukung video ASLI daripada palsu.`;
+}
+
 export default function App() {
   const [videoFile, setVideoFile] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -13,29 +37,31 @@ export default function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState(0);
   const [estimatedTimeLeft, setEstimatedTimeLeft] = useState(60); // Estimasi 60 detik karena Grad-CAM berat
+  const [showDetails, setShowDetails] = useState(false); // State untuk toggle detail Grad-CAM
 
-  // Efek untuk menjalankan bar progres simulasi saat AI menganalisis
+  // Efek untuk menjalankan bar progres simulasi agar tampilan selalu bergerak mulus (bypass bug Axios RN)
   useEffect(() => {
     let interval: NodeJS.Timeout;
-    if (isAnalyzing) {
+    if (loading) {
       interval = setInterval(() => {
         setAnalysisProgress((prev) => {
-          if (prev < 70) return prev + 2; // Cepat di awal
+          if (prev < 30) return prev + 5; // Cepat di fase upload awal
+          if (prev < 70) return prev + 2; // AI Analisis awal
           if (prev < 90) return prev + 1; // Melambat di tengah
-          if (prev < 99) return prev + 0.5; // Sangat lambat di akhir agar tidak cepat mentok 99%
+          if (prev < 99) return prev + 0.5; // Sangat lambat di akhir
           return 99;
         });
         setEstimatedTimeLeft((prev) => (prev > 1 ? prev - 1 : 0));
-      }, 1000); // Update tiap 1 detik
+      }, 800); // Update tiap 0.8 detik agar terasa lebih cepat
     }
     return () => clearInterval(interval);
-  }, [isAnalyzing]);
+  }, [loading]);
 
   // Fungsi untuk membuka galeri/file explorer
   const pickVideo = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: 'video/mp4', // Hanya izinkan video mp4
+        type: 'video/*', // Izinkan semua format video
         copyToCacheDirectory: true,
       });
 
@@ -72,8 +98,8 @@ export default function App() {
       // Mode Mobile (Android/iOS)
       formData.append('video', {
         uri: videoFile.uri,
-        name: videoFile.name || 'video.mp4',
-        type: videoFile.mimeType || 'video/mp4',
+        name: videoFile.name || 'video',
+        type: videoFile.mimeType || 'video/*',
       } as any);
     }
 
@@ -83,16 +109,7 @@ export default function App() {
       const response = await axios.post(`${API_URL}/predict`, formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
-        },
-        onUploadProgress: (progressEvent) => {
-          if (progressEvent.total) {
-            const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-            setUploadProgress(percentCompleted);
-            if (percentCompleted >= 100) {
-              setIsAnalyzing(true);
-            }
-          }
-        },
+        }
       });
 
       setResult(response.data);
@@ -108,8 +125,8 @@ export default function App() {
   return (
     <ScrollView style={styles.mainContainer} contentContainerStyle={styles.scrollContainer}>
       <View style={styles.container}>
-        <Text style={styles.title}>Deteksi Deepfake</Text>
-        <Text style={styles.subtitle}>Xception-LSTM Model</Text>
+        <Text style={styles.title}>Deteksi Video Face-Swap Deepfake</Text>
+        <Text style={styles.subtitle}>Model Xception, rata-rata ciri 30 frame</Text>
 
         {/* Area Status Video yang Dipilih */}
         <View style={styles.uploadBox}>
@@ -126,7 +143,7 @@ export default function App() {
 
         {/* Tombol Pilih Video */}
         <TouchableOpacity style={styles.buttonSecondary} onPress={pickVideo}>
-          <Text style={styles.buttonTextSecondary}>Pilih Video .mp4</Text>
+          <Text style={styles.buttonTextSecondary}>Pilih Video</Text>
         </TouchableOpacity>
 
         {/* VISUALISASI PROGRESS BAR */}
@@ -136,19 +153,19 @@ export default function App() {
               <View 
                 style={[
                   styles.progressBarFill, 
-                  { width: `${!isAnalyzing ? uploadProgress : Math.floor(analysisProgress)}%` }
+                  { width: `${Math.floor(analysisProgress)}%` }
                 ]} 
               />
             </View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }}>
               <Text style={styles.progressText}>
-                {!isAnalyzing ? 'Mengunggah Video...' : 'Menganalisis AI & Grad-CAM...'}
+                {analysisProgress < 30 ? 'Mengunggah Video...' : 'Menganalisis AI & Grad-CAM...'}
               </Text>
               <Text style={styles.progressText}>
-                {!isAnalyzing ? `${uploadProgress}%` : `${Math.floor(analysisProgress)}%`}
+                {`${Math.floor(analysisProgress)}%`}
               </Text>
             </View>
-            {isAnalyzing && (
+            {analysisProgress >= 30 && (
               <Text style={styles.progressSubtext}>
                 Estimasi waktu tersisa: ~{estimatedTimeLeft} detik
               </Text>
@@ -186,13 +203,13 @@ export default function App() {
               <>
                 <Text style={styles.resultTitle}>Hasil Prediksi:</Text>
                 <Text style={[styles.resultLabel, { color: result.prediction === 'FAKE' ? '#e74c3c' : '#2ecc71' }]}>
-                  {result.prediction}
+                  {result.prediction === 'FAKE' ? 'PALSU (FAKE)' : 'ASLI (REAL)'}
                 </Text>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-around', width: '100%', marginTop: 5 }}>
                   <View style={{ alignItems: 'center', paddingHorizontal: 10 }}>
-                    <Text style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>Probabilitas FAKE</Text>
+                    <Text style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>Skor Palsu Terkalibrasi</Text>
                     <Text style={[styles.resultText, { color: '#e74c3c' }]}>
-                      {(result.raw_probability * 100).toFixed(2)}%
+                      {(result.calibrated_probability * 100).toFixed(2)}%
                     </Text>
                   </View>
                   <View style={{ width: 1, backgroundColor: '#cbd5e1' }} />
@@ -203,6 +220,29 @@ export default function App() {
                     </Text>
                   </View>
                 </View>
+                {result.likelihood_ratio !== undefined && (
+                  <View style={styles.lrBox}>
+                    <Text style={styles.lrTitle}>Rasio Likelihood (LR)</Text>
+                    <Text style={styles.lrValue}>{formatLR(result.likelihood_ratio)}</Text>
+                    <Text style={styles.lrCategory}>{kategoriLR(result.likelihood_ratio)}</Text>
+                    <Text style={styles.lrText}>{artiLR(result.likelihood_ratio)}</Text>
+                  </View>
+                )}
+                <Text style={{ fontSize: 12, color: '#64748b', marginTop: 12, textAlign: 'center' }}>
+                  Ambang utama (rasio likelihood &gt; 1): palsu bila skor di atas {(result.threshold * 100).toFixed(2)}%.
+                </Text>
+                {result.threshold_fpr5 !== undefined && (
+                  <Text style={{ fontSize: 12, color: '#475569', marginTop: 4, textAlign: 'center' }}>
+                    Ambang pembanding (salah tuduh ≤ 5%, skor ≥ {(result.threshold_fpr5 * 100).toFixed(2)}%):{' '}
+                    <Text style={{ fontWeight: 'bold', color: result.prediction_fpr5 === 'FAKE' ? '#e74c3c' : '#16a34a' }}>
+                      {result.prediction_fpr5 === 'FAKE' ? 'PALSU' : 'ASLI'}
+                    </Text>
+                  </Text>
+                )}
+                <Text style={{ fontSize: 12, color: '#64748b', marginTop: 4, textAlign: 'center' }}>{result.message}</Text>
+                <View style={styles.noteBox}>
+                  <Text style={styles.noteText}>{result.keterangan}</Text>
+                </View>
               </>
             )}
           </View>
@@ -212,7 +252,7 @@ export default function App() {
         {result && result.status !== 'error' && result.frames && result.frames.length > 0 && (
           <View style={styles.framesContainer}>
             <Text style={styles.framesTitle}>Wajah Terdeteksi ({result.frames.length} Frame)</Text>
-            <Text style={styles.framesSubtitle}>Urutan frame wajah yang diumpankan ke model CNN-LSTM</Text>
+            <Text style={styles.framesSubtitle}>30 frame wajah yang diambil merata dan diproses oleh model</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.framesScrollView}>
               {result.frames.map((base64Str: string, index: number) => (
                 <View key={`raw-${index}`} style={styles.frameWrapper}>
@@ -229,8 +269,8 @@ export default function App() {
             {result.gradcam_frames && result.gradcam_frames.length > 0 && (
               <>
                 <View style={{ height: 1, backgroundColor: '#e2e8f0', marginVertical: 15 }} />
-                <Text style={styles.framesTitle}>Sinar-X AI (Grad-CAM)</Text>
-                <Text style={styles.framesSubtitle}>Area merah menunjukkan titik manipulasi yang dicurigai model</Text>
+                <Text style={styles.framesTitle}>Peta Panas Grad-CAM</Text>
+                <Text style={styles.framesSubtitle}>Area merah menunjukkan bagian wajah yang paling memengaruhi skor palsu</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.framesScrollView}>
                   {result.gradcam_frames.map((base64Str: string, index: number) => (
                     <View key={`cam-${index}`} style={styles.frameWrapper}>
@@ -245,9 +285,21 @@ export default function App() {
               </>
             )}
 
-            {/* Menampilkan Metrik Grad-CAM jika ada */}
+            {/* Tombol Toggle Metrik Kuantitatif */}
             {result.gradcam_metrics && (
-              <View style={styles.metricsContainer}>
+              <TouchableOpacity
+                style={{ marginTop: 25, alignSelf: 'center', backgroundColor: '#e2e8f0', paddingHorizontal: 15, paddingVertical: 8, borderRadius: 20, marginBottom: showDetails ? 5 : 10 }}
+                onPress={() => setShowDetails(!showDetails)}
+              >
+                <Text style={{ color: '#475569', fontWeight: 'bold' }}>
+                  {showDetails ? 'Sembunyikan Metrik Kuantitatif ▴' : 'Lihat Detail Metrik Kuantitatif ▾'}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Menampilkan Metrik Grad-CAM jika ada */}
+            {showDetails && result.gradcam_metrics && (
+              <View style={[styles.metricsContainer, { marginTop: 10 }]}>
                 <Text style={styles.framesTitle}>Metrik Kuantitatif Grad-CAM</Text>
                 <Text style={styles.framesSubtitle}>Analisis matematis dari peta panas AI</Text>
 
@@ -273,6 +325,23 @@ export default function App() {
             )}
           </View>
         )}
+
+        {/* Tombol Reset / Ulangi - Selalu Muncul Walau Detail Disembunyikan */}
+        {result && result.status !== 'error' && (
+          <TouchableOpacity 
+            style={[styles.buttonSecondary, { marginTop: 20, marginBottom: 30, width: '100%' }]} 
+            onPress={() => {
+              setVideoFile(null);
+              setResult(null);
+              setUploadProgress(0);
+              setAnalysisProgress(0);
+              setShowDetails(false); // Reset kembalikan ke tertutup
+            }}
+          >
+            <Text style={styles.buttonTextSecondary}>Mulai Prediksi Video Baru</Text>
+          </TouchableOpacity>
+        )}
+
       </View>
     </ScrollView>
   );
@@ -281,30 +350,33 @@ export default function App() {
 const styles = StyleSheet.create({
   mainContainer: {
     flex: 1,
-    backgroundColor: '#f5f5f5',
+    backgroundColor: '#e2e8f0', // Diubah menjadi sedikit lebih gelap dari #f5f5f5
   },
   scrollContainer: {
     flexGrow: 1,
   },
   container: {
     alignItems: 'center',
-    padding: 20,
-    paddingTop: 40,
-    paddingBottom: 40,
+    padding: 30,
+    paddingTop: 80, // Tambahan padding atas agar teks judul lebih turun
+    marginTop: 20, // Jarak ekstra dari ujung atas layar
+    paddingBottom: 50,
     width: '100%',
-    maxWidth: 600,
+    maxWidth: 800, // Diperlebar agar tidak berdempet di Web/Tablet
     alignSelf: 'center',
   },
   title: {
     fontSize: 28,
     fontWeight: 'bold',
-    marginBottom: 5,
+    marginBottom: 15, // Diperbesar dari 5 agar tidak berdempet dengan subjudul model
     color: '#1e293b',
+    textAlign: 'center',
   },
   subtitle: {
     fontSize: 16,
     color: '#64748b',
     marginBottom: 40,
+    marginTop: 5, // Tambahan spasi dorongan ke bawah
   },
   uploadBox: {
     width: '100%',
@@ -312,8 +384,8 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#cbd5e1',
     borderStyle: 'dashed',
-    borderRadius: 10,
-    marginBottom: 20,
+    borderRadius: 12,
+    marginBottom: 25,
     backgroundColor: '#fff',
   },
   buttonPrimary: {
@@ -331,7 +403,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     width: '100%',
     alignItems: 'center',
-    marginBottom: 15,
+    marginBottom: 25,
   },
   buttonDisabled: {
     backgroundColor: '#bae6fd',
@@ -378,10 +450,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   resultBox: {
-    marginTop: 30,
-    padding: 20,
+    marginTop: 40,
+    padding: 25,
     backgroundColor: 'white',
-    borderRadius: 10,
+    borderRadius: 12,
     width: '100%',
     alignItems: 'center',
     shadowColor: '#000',
@@ -451,6 +523,52 @@ const styles = StyleSheet.create({
     color: '#64748b',
     fontWeight: 'bold',
     marginTop: 6,
+  },
+  lrBox: {
+    marginTop: 15,
+    padding: 12,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    width: '100%',
+    alignItems: 'center',
+  },
+  lrTitle: {
+    fontSize: 12,
+    color: '#64748b',
+  },
+  lrValue: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#1e293b',
+    marginVertical: 4,
+  },
+  lrCategory: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1e3a8a',
+    marginBottom: 4,
+    textAlign: 'center',
+  },
+  lrText: {
+    fontSize: 12,
+    color: '#334155',
+    textAlign: 'center',
+  },
+  noteBox: {
+    marginTop: 15,
+    padding: 12,
+    backgroundColor: '#fef9c3',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#fde047',
+    width: '100%',
+  },
+  noteText: {
+    fontSize: 12,
+    color: '#713f12',
+    textAlign: 'center',
   },
   metricsContainer: {
     marginTop: 20,
